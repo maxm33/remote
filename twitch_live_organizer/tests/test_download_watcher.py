@@ -256,7 +256,11 @@ class DownloadWatcherTests(unittest.TestCase):
                 ],
             )
             self.assertEqual(options_seen["paths"]["home"], str(staging_directory))
-            self.assertEqual(options_seen["outtmpl"], "%(id)s-Games%(ext)s")
+            self.assertEqual(options_seen["outtmpl"], "%(id)s-Games.%(ext)s")
+            self.assertEqual(
+                options_seen["outtmpl"] % {"id": "v1", "ext": "mp4"},
+                "v1-Games.mp4",
+            )
             self.assertEqual(
                 options_seen["paths"]["temp"], str(staging_directory / ".tmp")
             )

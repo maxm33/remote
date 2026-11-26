@@ -188,7 +188,7 @@ def download_archive_video(
             "home": str(download_directory),
             "temp": str(temporary_directory),
         },
-        "outtmpl": "%(id)s-{}%(ext)s".format(output_title_template),
+        "outtmpl": "%(id)s-{}.%(ext)s".format(output_title_template),
         "quiet": True,
         "logger": YtDlpLogger(logger),
         "progress_hooks": [pause_download],
