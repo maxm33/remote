@@ -1,5 +1,6 @@
 import logging
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -246,6 +247,7 @@ def watch(
     stop_event,
     resume_event,
     *,
+    activity_lock=None,
     client_id,
     client_secret,
     channel_login,
@@ -255,6 +257,9 @@ def watch(
     archive_state_path,
     logger,
 ):
+    if activity_lock is None:
+        activity_lock = threading.Lock()
+
     twitch = TwitchClient(client_id, client_secret)
     state_path = Path(archive_state_path)
     download_directory = _prepare_download_directory(
@@ -302,9 +307,10 @@ def watch(
                     persist_state()
                     continue
                 try:
-                    if file_organizer.process_file(pending.path):
-                        pending_downloads.remove(pending)
-                        persist_state()
+                    with activity_lock:
+                        if file_organizer.process_file(pending.path):
+                            pending_downloads.remove(pending)
+                            persist_state()
                 except Exception as error:
                     logger.error(
                         "Could not process %s; will retry: %s", pending.path, error
@@ -317,112 +323,114 @@ def watch(
         if now >= next_archive_check:
             next_archive_check = now + ARCHIVE_POLL_SECONDS
             try:
-                if user_id is None:
-                    user_id = twitch.user_id_by_login(channel_login)
+                with activity_lock:
                     if user_id is None:
-                        raise RuntimeError(
-                            "Twitch user {!r} was not found.".format(channel_login)
-                        )
-                    logger.info("Watching Twitch archive for %s.", channel_login)
+                        user_id = twitch.user_id_by_login(channel_login)
+                        if user_id is None:
+                            raise RuntimeError(
+                                "Twitch user {!r} was not found.".format(channel_login)
+                            )
+                        logger.info("Watching Twitch archive for %s.", channel_login)
 
-                videos = twitch.archived_videos(
-                    user_id,
-                    known_video_id=last_video_id if initialized else None,
-                )
-                video_to_download = None
-                if not initialized:
-                    last_video_id = videos[0]["id"] if videos else None
-                    persist_state()
-                    initialized = True
-                    if last_video_id is None:
-                        logger.info(
-                            "No existing VOD found for %s; waiting for its first archive.",
-                            channel_login,
-                        )
-                    else:
-                        logger.info(
-                            "Using existing VOD %s as the initial archive marker.",
-                            last_video_id,
-                        )
-                elif last_video_id is None:
-                    video_to_download = videos[0] if videos else None
-                else:
-                    marker_index = next(
-                        (
-                            index
-                            for index, video in enumerate(videos)
-                            if video["id"] == last_video_id
-                        ),
-                        None,
+                    videos = twitch.archived_videos(
+                        user_id,
+                        known_video_id=last_video_id if initialized else None,
                     )
-                    if marker_index is None:
-                        missing_video_id = last_video_id
+                    video_to_download = None
+                    if not initialized:
                         last_video_id = videos[0]["id"] if videos else None
                         persist_state()
+                        initialized = True
                         if last_video_id is None:
-                            logger.warning(
-                                "Saved archive marker %s was not found for %s and "
-                                "the channel has no VODs; waiting for its next archive.",
-                                missing_video_id,
+                            logger.info(
+                                "No existing VOD found for %s; waiting for its first archive.",
                                 channel_login,
                             )
                         else:
-                            logger.warning(
-                                "Saved archive marker %s was not found for %s; using "
-                                "the latest VOD %s as the new marker without "
-                                "downloading older VODs.",
-                                missing_video_id,
-                                channel_login,
+                            logger.info(
+                                "Using existing VOD %s as the initial archive marker.",
                                 last_video_id,
                             )
+                    elif last_video_id is None:
+                        video_to_download = videos[0] if videos else None
                     else:
-                        video_to_download = (
-                            videos[marker_index - 1] if marker_index > 0 else None
+                        marker_index = next(
+                            (
+                                index
+                                for index, video in enumerate(videos)
+                                if video["id"] == last_video_id
+                            ),
+                            None,
                         )
+                        if marker_index is None:
+                            missing_video_id = last_video_id
+                            last_video_id = videos[0]["id"] if videos else None
+                            persist_state()
+                            if last_video_id is None:
+                                logger.warning(
+                                    "Saved archive marker %s was not found for %s and "
+                                    "the channel has no VODs; waiting for its next archive.",
+                                    missing_video_id,
+                                    channel_login,
+                                )
+                            else:
+                                logger.warning(
+                                    "Saved archive marker %s was not found for %s; using "
+                                    "the latest VOD %s as the new marker without "
+                                    "downloading older VODs.",
+                                    missing_video_id,
+                                    channel_login,
+                                    last_video_id,
+                                )
+                        else:
+                            video_to_download = (
+                                videos[marker_index - 1] if marker_index > 0 else None
+                            )
 
-                output_title = None
-                if video_to_download is not None:
-                    category = file_organizer.category_from_title(
-                        video_to_download.get("title")
-                    )
-                    if category is None:
-                        last_video_id = video_to_download["id"]
-                        persist_state()
-                        logger.info(
-                            "Skipping Twitch VOD %s: no configured category matched "
-                            "title %r; advancing the archive marker.",
-                            last_video_id,
-                            video_to_download.get("title", ""),
+                    output_title = None
+                    if video_to_download is not None:
+                        category = file_organizer.category_from_title(
+                            video_to_download.get("title")
                         )
-                        video_to_download = None
-                    else:
-                        output_title = Path(
-                            category_to_directory[category]
-                        ).name
+                        if category is None:
+                            last_video_id = video_to_download["id"]
+                            persist_state()
+                            logger.info(
+                                "Skipping Twitch VOD %s: no configured category matched "
+                                "title %r; advancing the archive marker.",
+                                last_video_id,
+                                video_to_download.get("title", ""),
+                            )
+                            video_to_download = None
+                        else:
+                            output_title = Path(
+                                category_to_directory[category]
+                            ).name
 
-                if (
-                    initialized
-                    and not stop_event.is_set()
-                    and resume_event.is_set()
-                    and video_to_download is not None
-                ):
-                    downloaded_paths = download_archive_video(
-                        video_to_download,
-                        stop_event,
-                        resume_event,
-                        download_directory,
-                        logger,
-                        record_download,
-                        output_title=output_title,
-                    )
-                    if not any(
-                        path.suffix.lower() == ".mp4" for path in downloaded_paths
+                    if (
+                        initialized
+                        and not stop_event.is_set()
+                        and resume_event.is_set()
+                        and video_to_download is not None
                     ):
-                        logger.warning(
-                            "yt-dlp completed VOD %s without reporting an MP4 output; "
-                            "the archive marker was not advanced.",
-                            video_to_download["id"],
+                        downloaded_paths = download_archive_video(
+                            video_to_download,
+                            stop_event,
+                            resume_event,
+                            download_directory,
+                            logger,
+                            record_download,
+                            output_title=output_title,
                         )
+                        if not any(
+                            path.suffix.lower() == ".mp4"
+                            for path in downloaded_paths
+                        ):
+                            logger.warning(
+                                "yt-dlp completed VOD %s without reporting an MP4 output; "
+                                "the archive marker was not advanced.",
+                                video_to_download["id"],
+                            )
             except Exception as error:
                 logger.error("Archive check or download failed; will retry: %s", error)
         stop_event.wait(POLL_SECONDS)

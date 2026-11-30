@@ -301,19 +301,23 @@ def open_log(log_file):
     )
 
 
-def watch_for_updates(stop_event):
+def watch_for_updates(stop_event, activity_lock=None):
+    if activity_lock is None:
+        activity_lock = threading.Lock()
+
     script_directory = Path(__file__).resolve().parent
     try:
-        result = subprocess.run(
-            ["git", "rev-parse", "--show-toplevel"],
-            cwd=str(script_directory),
-            check=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            timeout=10,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
+        with activity_lock:
+            result = subprocess.run(
+                ["git", "rev-parse", "--show-toplevel"],
+                cwd=str(script_directory),
+                check=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                timeout=10,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
         repository_root = Path(result.stdout.strip())
     except (OSError, subprocess.SubprocessError) as error:
         LOGGER.warning(
@@ -374,15 +378,17 @@ def watch_for_updates(stop_event):
             )
 
     if not stop_event.is_set():
-        check_for_updates()
+        with activity_lock:
+            check_for_updates()
     while not stop_event.wait(UPDATE_CHECK_SECONDS):
-        check_for_updates()
+        with activity_lock:
+            check_for_updates()
 
 
-def start_update_watcher(stop_event):
+def start_update_watcher(stop_event, activity_lock):
     updater = threading.Thread(
         target=watch_for_updates,
-        args=(stop_event,),
+        args=(stop_event, activity_lock),
         name="twitch-live-organizer-updater",
         daemon=True,
     )
@@ -393,10 +399,11 @@ def archive_state_path():
     return app_data_directory() / "archive-state.json"
 
 
-def watch_organizer(stop_event, resume_event):
+def watch_organizer(stop_event, resume_event, activity_lock):
     watch(
         stop_event,
         resume_event,
+        activity_lock=activity_lock,
         client_id=CLIENT_ID,
         client_secret=CLIENT_SECRET,
         channel_login=CHANNEL_LOGIN,
@@ -421,8 +428,9 @@ def run_tray(log_file):
 
     stop_event = threading.Event()
     resume_event = threading.Event()
+    activity_lock = threading.Lock()
     resume_event.set()
-    start_update_watcher(stop_event)
+    start_update_watcher(stop_event, activity_lock)
 
     image = Image.new("RGB", (64, 64), (35, 35, 35))
     draw = ImageDraw.Draw(image)
@@ -477,7 +485,7 @@ def run_tray(log_file):
 
     def run_watcher():
         try:
-            watch_organizer(stop_event, resume_event)
+            watch_organizer(stop_event, resume_event, activity_lock)
         except Exception as error:
             LOGGER.error("Watcher stopped unexpectedly: %s", error)
             stop_event.set()
@@ -606,10 +614,11 @@ def main():
                     )
                     stop_event = threading.Event()
                     resume_event = threading.Event()
+                    activity_lock = threading.Lock()
                     resume_event.set()
-                    start_update_watcher(stop_event)
+                    start_update_watcher(stop_event, activity_lock)
                     try:
-                        watch_organizer(stop_event, resume_event)
+                        watch_organizer(stop_event, resume_event, activity_lock)
                     finally:
                         stop_event.set()
         except InstanceAlreadyRunningError as error:

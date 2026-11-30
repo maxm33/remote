@@ -28,6 +28,67 @@ class TwitchStub:
 
 
 class DownloadWatcherTests(unittest.TestCase):
+    def test_archive_check_waits_for_shared_activity_lock(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            state_path = root / "archive-state.json"
+            activity_lock = threading.Lock()
+            activity_lock.acquire()
+            archive_checked = threading.Event()
+            stop_event = threading.Event()
+
+            class ArchiveCheckTwitchStub:
+                def __init__(self, *_args):
+                    pass
+
+                def user_id_by_login(self, _login):
+                    self.assert_lock_held()
+                    return "channel-id"
+
+                def archived_videos(self, _user_id, known_video_id=None):
+                    self.assert_lock_held()
+                    archive_checked.set()
+                    stop_event.set()
+                    return []
+
+                @staticmethod
+                def assert_lock_held():
+                    if not activity_lock.locked():
+                        raise AssertionError("archive check did not hold activity lock")
+
+            resume_event = threading.Event()
+            resume_event.set()
+            logger = logging.getLogger("test-archive-activity-lock")
+            logger.addHandler(logging.NullHandler())
+
+            def run_watcher():
+                with mock.patch.object(
+                    download_watcher, "TwitchClient", ArchiveCheckTwitchStub
+                ):
+                    download_watcher.watch(
+                        stop_event,
+                        resume_event,
+                        activity_lock=activity_lock,
+                        client_id="client",
+                        client_secret="secret",
+                        channel_login="channel",
+                        download_directory=root / "staging",
+                        output_root=root / "output",
+                        category_to_directory={"Game": "Games"},
+                        archive_state_path=state_path,
+                        logger=logger,
+                    )
+
+            watcher = threading.Thread(target=run_watcher)
+            watcher.start()
+            try:
+                self.assertFalse(archive_checked.wait(timeout=0.1))
+            finally:
+                activity_lock.release()
+            self.assertTrue(archive_checked.wait(timeout=2))
+            watcher.join(timeout=2)
+            self.assertFalse(watcher.is_alive())
+
     def test_unmatched_new_vod_advances_marker_without_downloading(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             root = Path(temporary_directory)
@@ -283,6 +344,8 @@ class DownloadWatcherTests(unittest.TestCase):
             unrelated = legacy_folder / "manual.mp4"
             unrelated.write_bytes(b"unrelated")
             state_path = root / "archive-state.json"
+            activity_lock = threading.Lock()
+            move_lock_states = []
             save_archive_state(
                 state_path,
                 "video-1",
@@ -296,11 +359,13 @@ class DownloadWatcherTests(unittest.TestCase):
                     pass
 
                 def process_file(self, _path):
+                    move_lock_states.append(activity_lock.locked())
                     first_stop.set()
                     raise OSError("temporary move failure")
 
             class StopAfterProcessing(FileOrganizer):
                 def process_file(self, path):
+                    move_lock_states.append(activity_lock.locked())
                     result = super().process_file(path)
                     second_stop.set()
                     return result
@@ -316,6 +381,7 @@ class DownloadWatcherTests(unittest.TestCase):
                     download_watcher.watch(
                         stop_event,
                         resume_event,
+                        activity_lock=activity_lock,
                         client_id="client",
                         client_secret="secret",
                         channel_login="channel",
@@ -329,6 +395,7 @@ class DownloadWatcherTests(unittest.TestCase):
             first_stop = threading.Event()
             run_watcher(first_stop, FailingOrganizer)
             self.assertTrue(source.exists())
+            self.assertEqual(move_lock_states, [True])
             self.assertEqual(
                 load_archive_state(state_path)[2],
                 [PendingDownload("video-1", source)],
@@ -341,6 +408,7 @@ class DownloadWatcherTests(unittest.TestCase):
             self.assertTrue(unrelated.exists())
             self.assertTrue((output_root / "Games" / "Games #1.mp4").exists())
             self.assertEqual(load_archive_state(state_path)[2], [])
+            self.assertEqual(move_lock_states, [True, True])
 
 
 if __name__ == "__main__":

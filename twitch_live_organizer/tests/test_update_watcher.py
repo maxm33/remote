@@ -1,5 +1,6 @@
 import logging
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -12,6 +13,7 @@ class UpdateWatcherTests(unittest.TestCase):
     def test_checks_for_updates_before_waiting_for_hourly_interval(self):
         events = []
         run_creationflags = []
+        activity_lock = threading.Lock()
         repository_root = Path(tempfile.gettempdir())
 
         class StopAfterFirstWait:
@@ -23,6 +25,7 @@ class UpdateWatcherTests(unittest.TestCase):
                 return True
 
         def fake_run(arguments, **kwargs):
+            self.assertTrue(activity_lock.locked())
             events.append(("run", arguments))
             run_creationflags.append(kwargs.get("creationflags"))
             if arguments[-1] == "--show-toplevel":
@@ -40,7 +43,9 @@ class UpdateWatcherTests(unittest.TestCase):
         with mock.patch.object(
             twitch_live_organizer.subprocess, "run", side_effect=fake_run
         ), mock.patch.object(twitch_live_organizer, "LOGGER", logging.getLogger("test")):
-            twitch_live_organizer.watch_for_updates(StopAfterFirstWait())
+            twitch_live_organizer.watch_for_updates(
+                StopAfterFirstWait(), activity_lock
+            )
 
         self.assertEqual(
             [event[0] for event in events],
