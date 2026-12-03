@@ -368,10 +368,9 @@ def watch_for_updates(stop_event, activity_lock=None):
             ).stdout.strip()
             if current_commit != previous_commit:
                 LOGGER.info(
-                    "Update found and applied; restarting.",
+                    "Update found and applied. Restarting...",
                 )
                 os.execv(sys.executable, [sys.executable] + sys.argv)
-            LOGGER.info("No updates available.")
         except (OSError, subprocess.SubprocessError) as error:
             LOGGER.error(
                 "Update check failed; will retry at the next hourly check: %s", error
