@@ -78,10 +78,12 @@ class FileOrganizer:
         if not isinstance(title, str):
             return None
         title_folded = title.casefold()
+        title_without_whitespace = "".join(title_folded.split())
         matches = (
             category
             for category in self.category_to_directory
             if category.casefold() in title_folded
+            or "".join(category.casefold().split()) in title_without_whitespace
         )
         return max(matches, key=len, default=None)
 

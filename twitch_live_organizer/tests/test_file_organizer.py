@@ -73,6 +73,17 @@ class FileOrganizerTests(unittest.TestCase):
             (self.output_root / "Indie Making" / "Indie Making #1.mp4").exists()
         )
 
+    def test_matches_categories_with_whitespace_removed_from_title_and_category(self):
+        organizer = FileOrganizer(
+            self.output_root,
+            {"Indie Making": "Indie Making"},
+            logging.getLogger("test-organizer-whitespace-category"),
+        )
+        self.assertEqual(organizer.category_from_title("IndieMaking"), "Indie Making")
+
+        organizer.category_to_directory = {"IndieMaking": "Indie Making"}
+        self.assertEqual(organizer.category_from_title("Indie Making"), "IndieMaking")
+
     def test_cross_device_collision_does_not_delete_existing_destination(self):
         source = self.make_source("source.mp4")
         destination = self.root / "destination.mp4"
