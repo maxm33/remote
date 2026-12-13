@@ -148,12 +148,72 @@ class DownloadWatcherTests(unittest.TestCase):
             self.assertFalse(download_mock.called)
             self.assertEqual(load_archive_state(state_path), (True, "video-2", []))
 
-    def test_missing_archive_marker_backfills_oldest_vod_first(self):
+    def test_null_archive_marker_resets_to_latest_without_downloading(self):
+        class MissingMarkerTwitchStub:
+            def __init__(self, *_args):
+                pass
+
+            def user_id_by_login(self, _login):
+                return "channel-id"
+
+            def archived_videos(self, _user_id, known_video_id=None):
+                return [
+                    {"id": "newest-video", "title": "Game newest"},
+                    {"id": "oldest-video", "title": "Game oldest"},
+                ]
+
+        class StopAfterWait:
+            def __init__(self):
+                self.stopped = False
+
+            def is_set(self):
+                return self.stopped
+
+            def wait(self, _timeout=None):
+                self.stopped = True
+                return True
+
         with tempfile.TemporaryDirectory() as temporary_directory:
             root = Path(temporary_directory)
             state_path = root / "archive-state.json"
+            save_archive_state(state_path, None, [])
+            resume_event = threading.Event()
+            resume_event.set()
+            logger = logging.getLogger("test-null-archive-marker")
+            logger.addHandler(logging.NullHandler())
+
+            with mock.patch.object(
+                download_watcher, "TwitchClient", MissingMarkerTwitchStub
+            ), mock.patch.object(
+                download_watcher, "download_archive_video"
+            ) as download_mock:
+                download_watcher.watch(
+                    StopAfterWait(),
+                    resume_event,
+                    client_id="client",
+                    client_secret="secret",
+                    channel_login="channel",
+                    download_directory=root / "staging",
+                    output_root=root / "output",
+                    category_to_directory={"Game": "Games"},
+                    archive_state_path=state_path,
+                    logger=logger,
+                )
+
+            self.assertFalse(download_mock.called)
+            self.assertEqual(
+                load_archive_state(state_path)[:2], (True, "newest-video")
+            )
+
+    def test_missing_archive_marker_downloads_only_vods_not_in_history(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            state_path = root / "archive-state.json"
+            ids_path = root / "downloaded-vod-ids.txt"
             save_archive_state(state_path, "deleted-marker", [])
+            ids_path.write_text("newest-video\n", encoding="utf-8")
             downloaded_ids = []
+            archive_queries = []
 
             class MissingMarkerTwitchStub:
                 def __init__(self, *_args):
@@ -163,13 +223,16 @@ class DownloadWatcherTests(unittest.TestCase):
                     return "channel-id"
 
                 def archived_videos(self, _user_id, known_video_id=None):
+                    archive_queries.append(known_video_id)
                     return [
                         {"id": "newest-video", "title": "Game newest"},
+                        {"id": "middle-video", "title": "Game middle"},
                         {"id": "oldest-video", "title": "Game oldest"},
                     ]
 
             class StopAfterWait:
-                stopped = False
+                def __init__(self):
+                    self.stopped = False
 
                 def is_set(self):
                     return self.stopped
@@ -188,21 +251,22 @@ class DownloadWatcherTests(unittest.TestCase):
                 on_download(video["id"], path)
                 return [path]
 
-            stop_event = StopAfterWait()
             resume_event = threading.Event()
             resume_event.set()
-            logger = logging.getLogger("test-missing-archive-marker")
+            logger = logging.getLogger("test-missing-marker-download-history")
             logger.addHandler(logging.NullHandler())
 
             with mock.patch.object(
-                download_watcher, "TwitchClient", MissingMarkerTwitchStub
+                download_watcher,
+                "TwitchClient",
+                MissingMarkerTwitchStub,
             ), mock.patch.object(
                 download_watcher,
                 "download_archive_video",
                 side_effect=download,
             ):
                 download_watcher.watch(
-                    stop_event,
+                    StopAfterWait(),
                     resume_event,
                     client_id="client",
                     client_secret="secret",
@@ -214,9 +278,20 @@ class DownloadWatcherTests(unittest.TestCase):
                     logger=logger,
                 )
 
-            self.assertEqual(downloaded_ids, ["oldest-video"])
+            self.assertEqual(archive_queries, ["deleted-marker"])
+            self.assertEqual(downloaded_ids, ["oldest-video", "middle-video"])
             self.assertEqual(
-                load_archive_state(state_path)[:2], (True, "oldest-video")
+                ids_path.read_text(encoding="utf-8").splitlines(),
+                ["newest-video", "oldest-video", "middle-video"],
+            )
+            initialized, last_video_id, pending_downloads = load_archive_state(
+                state_path
+            )
+            self.assertTrue(initialized)
+            self.assertEqual(last_video_id, "newest-video")
+            self.assertEqual(
+                [pending.video_id for pending in pending_downloads],
+                ["oldest-video", "middle-video"],
             )
 
     def test_missing_pending_output_is_redownloaded_without_rolling_back_marker(self):
@@ -299,6 +374,10 @@ class DownloadWatcherTests(unittest.TestCase):
             self.assertEqual(len(pending_downloads), 1)
             self.assertEqual(pending_downloads[0].video_id, "video-2")
             self.assertTrue(pending_downloads[0].path.is_file())
+            self.assertEqual(
+                (root / "downloaded-vod-ids.txt").read_text(encoding="utf-8"),
+                "video-2\n",
+            )
 
     def test_matched_vod_uses_destination_directory_as_download_title(self):
         with tempfile.TemporaryDirectory() as temporary_directory:

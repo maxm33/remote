@@ -84,7 +84,7 @@ class TwitchClient:
             page = self._get_json(
                 "{}/videos?{}".format(API_BASE, urllib.parse.urlencode(params))
             )
-            page_videos = page["data"]
+            page_videos = page["data"] or []
             videos.extend(page_videos)
             if known_video_id and any(
                 video["id"] == known_video_id for video in page_videos
